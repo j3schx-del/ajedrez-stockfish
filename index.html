@@ -100,7 +100,7 @@ a { color: #a4c9ff; }
   <small>Análisis de partidas</small>
 
   <div class="panel">
-    <div id="status">Preparando motor...</div>
+    <div id="status">Cargando Stockfish 19 completo (99 MB)...</div>
     <br>
     <label for="level">Nivel de análisis</label>
     <select id="level">
@@ -179,6 +179,7 @@ let paused = false;
 let bestMove = "";
 let variations = new Map();
 let engineTurn = "w";
+let engineIdentified = false;
 
 function color() {
   return game.turn() === "w" ? "white" : "black";
@@ -311,6 +312,13 @@ function analyze() {
   startAnalysis();
 }
 
+function enginePosition() {
+  const history = game.history({verbose:true});
+  const initialFen = history.length ? history[0].before : game.fen();
+  const moves = history.map(move => move.from + move.to + (move.promotion || ""));
+  return "position fen " + initialFen + (moves.length ? " moves " + moves.join(" ") : "");
+}
+
 function startAnalysis() {
   if (!ready || !pending || paused || game.isGameOver()) return;
 
@@ -324,7 +332,7 @@ function startAnalysis() {
   $("status").textContent = "Analizando posición...";
 
   send("setoption name MultiPV value " + $("multipv").value);
-  send("position fen " + game.fen());
+  send(enginePosition());
   send("go depth " + depth + " movetime " + times[depth]);
 }
 
@@ -398,7 +406,13 @@ function displayLine(line) {
 
 function engineMessage(event) {
   for (const line of String(event.data).split("\n")) {
-    if (line.trim() === "uciok") {
+    if (/^id name Stockfish 19(?:\s|\.|$)/i.test(line)) {
+      engineIdentified = true;
+    } else if (line.trim() === "uciok") {
+      if (!engineIdentified) {
+        engineFailed("El motor cargado no se identificó como Stockfish 19.");
+        return;
+      }
       send("setoption name Threads value 1");
       send("setoption name Hash value 32");
       send("setoption name Skill Level value 20");
@@ -426,16 +440,21 @@ function engineMessage(event) {
   }
 }
 
+function engineFailed(message) {
+  engine?.terminate();
+  engine = null;
+  ready = running = stopping = pending = false;
+  clearAnalysis();
+  if (!game.isGameOver()) $("status").textContent = message;
+}
+
 try {
   engine = new Worker("./engine/stockfish-19-single.js");
   engine.onmessage = engineMessage;
-  engine.onerror = () => {
-    ready = false;
-    $("status").textContent = "Motor pendiente de instalación o no disponible";
-  };
+  engine.onerror = () => engineFailed("No se pudo cargar Stockfish 19. Recarga y vuelve a intentarlo.");
   send("uci");
 } catch {
-  $("status").textContent = "Motor pendiente de instalación";
+  engineFailed("Este navegador no pudo iniciar el motor Stockfish 19.");
 }
 
 $("level").onchange = analyze;
