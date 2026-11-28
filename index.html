@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#15171a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Ajedrez Stockfish 19</title>
+
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/chessground@9.2.1/assets/chessground.base.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/chessground@9.2.1/assets/chessground.brown.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/chessground@9.2.1/assets/chessground.cburnett.css">
+
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #15171a;
+  color: #f4f4f4;
+  font-family: -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+}
+main {
+  max-width: 620px;
+  margin: auto;
+  padding: 16px;
+}
+h1 { font-size: 23px; margin: 8px 0; }
+small { color: #a0a5ac; }
+.panel {
+  background: #22252a;
+  padding: 14px;
+  border-radius: 12px;
+  margin: 12px 0;
+}
+.board-row {
+  display: flex;
+  align-items: stretch;
+  gap: 7px;
+  margin-top: 14px;
+}
+#board {
+  width: 100%;
+  aspect-ratio: 1;
+  min-width: 0;
+  touch-action: none;
+}
+#evaluation {
+  position: relative;
+  width: 22px;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: #303030;
+  border-radius: 4px;
+}
+#whitebar {
+  position: absolute;
+  bottom: 0;
+  width: 100%;
+  height: 50%;
+  background: #eeeeee;
+  transition: height .2s ease;
+}
+#score { font-size: 22px; font-weight: bold; }
+.controls {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+}
+button, select, input {
+  background: #30343a;
+  color: white;
+  border: 1px solid #41464d;
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 16px;
+}
+button { cursor: pointer; }
+button:active { background: #4c5561; }
+select, input { width: 100%; }
+.primary { background: #367c49; }
+.line {
+  padding: 12px 0;
+  border-bottom: 1px solid #3a3d42;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+#history {
+  line-height: 1.8;
+  color: #c8cbd0;
+  overflow-wrap: anywhere;
+}
+a { color: #a4c9ff; }
+</style>
+</head>
+
+<body>
+<main>
+  <h1>Ajedrez Stockfish 19</h1>
+  <small>Análisis de partidas</small>
+
+  <div class="panel">
+    <div id="status">Preparando motor...</div>
+    <br>
+    <label for="level">Nivel de análisis</label>
+    <select id="level">
+      <option value="14">Rápido · 14</option>
+      <option value="18">Normal · 18</option>
+      <option value="22">Profundo · 22</option>
+      <option value="30" selected>Extremo · 30</option>
+    </select>
+    <br><br>
+    <label for="multipv">Jugadas recomendadas</label>
+    <select id="multipv">
+      <option value="1">1 · Máxima concentración</option>
+      <option value="2">2 jugadas</option>
+      <option value="3">3 jugadas</option>
+    </select>
+  </div>
+
+  <div class="board-row">
+    <div id="evaluation">
+      <div id="whitebar"></div>
+    </div>
+    <div id="board"></div>
+  </div>
+
+  <div class="controls">
+    <button id="undo">↶ Deshacer</button>
+    <button id="flip">⇅ Girar tablero</button>
+    <button id="reset">Nueva partida</button>
+    <button id="best" class="primary">Mejor jugada</button>
+    <button id="pause">Pausar análisis</button>
+    <button id="copy">Copiar FEN</button>
+  </div>
+
+  <div class="panel">
+    <div id="score">—</div>
+    <small id="depth">Profundidad: —</small>
+    <div id="lines"></div>
+  </div>
+
+  <div class="panel">
+    <strong>Historial de movimientos</strong>
+    <p id="history">Sin movimientos</p>
+  </div>
+
+  <div class="panel">
+    <label for="fen">Cargar posición FEN</label>
+    <input id="fen" placeholder="Pega una posición FEN">
+    <br><br>
+    <button id="load">Cargar posición</button>
+  </div>
+
+  <small>
+    Aplicación bajo GPL-3.0-or-later.
+    Tablero: <a href="https://github.com/lichess-org/chessground">Chessground</a>.
+    Reglas: <a href="https://github.com/jhlywa/chess.js">chess.js</a>.
+    Piezas: Colin M. L. Burnett,
+    <a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a>.
+    Motor: <a href="https://github.com/nmrugg/stockfish.js/tree/v19.0.1">Stockfish.js</a>.
+  </small>
+</main>
+
+<script type="module">
+import { Chess } from "https://cdn.jsdelivr.net/npm/chess.js@1.4.0/dist/esm/chess.js";
+import { Chessground } from "https://cdn.jsdelivr.net/npm/chessground@9.2.1/dist/chessground.js";
+
+const $ = id => document.getElementById(id);
+const game = new Chess();
+
+let orientation = "white";
+let engine = null;
+let ready = false;
+let running = false;
+let stopping = false;
+let pending = false;
+let paused = false;
+let bestMove = "";
+let variations = new Map();
+let engineTurn = "w";
+
+function color() {
+  return game.turn() === "w" ? "white" : "black";
+}
+
+function destinations() {
+  const map = new Map();
+  for (const move of game.moves({verbose:true})) {
+    if (!map.has(move.from)) map.set(move.from, []);
+    if (!map.get(move.from).includes(move.to)) {
+      map.get(move.from).push(move.to);
+    }
+  }
+  return map;
+}
+
+const board = Chessground($("board"), {
+  fen: game.fen(),
+  orientation,
+  turnColor: color(),
+  coordinates: true,
+  animation: {enabled:true, duration:120},
+  draggable: {enabled:true},
+  selectable: {enabled:true},
+  premovable: {enabled:false},
+  movable: {
+    free:false,
+    color:color(),
+    dests:destinations(),
+    showDests:true,
+    events:{after: userMove}
+  }
+});
+
+function userMove(from,to) {
+  if (game.isGameOver()) {
+    refresh();
+    return;
+  }
+  const choices = game.moves({verbose:true}).filter(
+    m => m.from === from && m.to === to
+  );
+  let promotion = "q";
+
+  if (choices.some(m => m.promotion)) {
+    const answer = prompt(
+      "Promoción: q = dama, r = torre, b = alfil, n = caballo", "q"
+    );
+    if (!answer || !/^[qrbn]$/i.test(answer)) {
+      refresh();
+      return;
+    }
+    promotion = answer.toLowerCase();
+  }
+
+  play(from + to + (choices.some(m => m.promotion) ? promotion : ""));
+}
+
+function play(uci) {
+  if (!uci || game.isGameOver()) return;
+  try {
+    game.move({
+      from:uci.slice(0,2),
+      to:uci.slice(2,4),
+      promotion:uci[4] || "q"
+    });
+  } catch {
+    refresh();
+    return;
+  }
+  refresh();
+  analyze();
+}
+
+function refresh() {
+  const history = game.history({verbose:true});
+  const last = history.at(-1);
+
+  board.set({
+    fen:game.fen(),
+    orientation,
+    turnColor:color(),
+    check:game.isCheck(),
+    lastMove:last ? [last.from,last.to] : undefined,
+    movable:{
+      free:false,
+      color:game.isGameOver() ? undefined : color(),
+      dests:destinations()
+    }
+  });
+
+  $("history").textContent =
+    game.pgn() || "Sin movimientos";
+
+  $("fen").value = game.fen();
+
+  if (game.isCheckmate()) {
+    $("status").textContent = "Jaque mate";
+  } else if (game.isDraw()) {
+    $("status").textContent = "Tablas";
+  }
+}
+
+function send(command) {
+  if (engine) engine.postMessage(command);
+}
+
+function clearAnalysis() {
+  bestMove = "";
+  variations.clear();
+  $("lines").replaceChildren();
+  $("score").textContent = "—";
+  $("depth").textContent = "Profundidad: —";
+  $("whitebar").style.height = "50%";
+  board.setAutoShapes([]);
+}
+
+function analyze() {
+  clearAnalysis();
+
+  pending = !paused && !game.isGameOver();
+
+  if (running && !stopping) {
+    stopping = true;
+    send("stop");
+    return;
+  }
+  if (running || stopping) return;
+
+  startAnalysis();
+}
+
+function startAnalysis() {
+  if (!ready || !pending || paused || game.isGameOver()) return;
+
+  pending = false;
+  running = true;
+  engineTurn = game.turn();
+
+  const depth = Number($("level").value);
+  const times = {14:1500,18:5000,22:15000,30:60000};
+
+  $("status").textContent = "Analizando posición...";
+
+  send("setoption name MultiPV value " + $("multipv").value);
+  send("position fen " + game.fen());
+  send("go depth " + depth + " movetime " + times[depth]);
+}
+
+function displayLine(line) {
+  const depth = line.match(/\bdepth (\d+)/);
+  const score = line.match(/\bscore (cp|mate) (-?\d+)/);
+  const pv = line.match(/\bpv (.+)$/);
+  const multipv = line.match(/\bmultipv (\d+)/);
+
+  if (!depth || !score || !pv) return;
+
+  const index = multipv ? Number(multipv[1]) : 1;
+  const moves = pv[1].trim().split(/\s+/);
+
+  const value = Number(score[2]) * (engineTurn === "w" ? 1 : -1);
+  const evaluation = score[1] === "mate"
+    ? "M" + value
+    : (value >= 0 ? "+" : "") + (value / 100).toFixed(2);
+
+  const temp = new Chess(game.fen());
+  const notation = [];
+
+  for (const uci of moves.slice(0,10)) {
+    try {
+      const move = temp.move({
+        from:uci.slice(0,2),
+        to:uci.slice(2,4),
+        promotion:uci[4] || "q"
+      });
+      notation.push(move.san);
+    } catch { break; }
+  }
+
+  variations.set(index,{
+    evaluation,
+    notation:notation.join(" "),
+    move:moves[0]
+  });
+
+  $("lines").replaceChildren();
+
+  for (const [number,data] of [...variations].sort((a,b)=>a[0]-b[0])) {
+    const div = document.createElement("div");
+    div.className = "line";
+    div.textContent = number + ". " + data.evaluation + " | " + data.notation;
+    div.onclick = () => play(data.move);
+    $("lines").appendChild(div);
+  }
+
+  if (index === 1) {
+    bestMove = moves[0];
+
+    $("score").textContent = evaluation;
+    $("depth").textContent = "Profundidad: " + depth[1];
+
+    const height = score[1] === "mate"
+      ? (value > 0 ? 99 : 1)
+      : 100 / (1 + Math.exp(-value / 400));
+
+    $("whitebar").style.height = height + "%";
+
+    if (bestMove.length >= 4) {
+      board.setAutoShapes([{
+        orig:bestMove.slice(0,2),
+        dest:bestMove.slice(2,4),
+        brush:"green"
+      }]);
+    }
+  }
+}
+
+function engineMessage(event) {
+  for (const line of String(event.data).split("\n")) {
+    if (line.trim() === "uciok") {
+      send("setoption name Threads value 1");
+      send("setoption name Hash value 32");
+      send("setoption name Skill Level value 20");
+      send("setoption name UCI_LimitStrength value false");
+      send("isready");
+    } else if (line.trim() === "readyok") {
+      ready = true;
+      $("status").textContent = "Stockfish 19 listo";
+      analyze();
+    } else if (line.startsWith("info ") && running && !stopping) {
+      displayLine(line);
+    } else if (line.startsWith("bestmove ")) {
+      if (!stopping && running) {
+        bestMove = line.split(/\s+/)[1];
+        $("status").textContent = "Análisis terminado";
+      }
+      running = false;
+      stopping = false;
+
+      if (paused) {
+        $("status").textContent = "Análisis pausado";
+      }
+      startAnalysis();
+    }
+  }
+}
+
+try {
+  engine = new Worker("./engine/stockfish-19-single.js");
+  engine.onmessage = engineMessage;
+  engine.onerror = () => {
+    ready = false;
+    $("status").textContent = "Motor pendiente de instalación o no disponible";
+  };
+  send("uci");
+} catch {
+  $("status").textContent = "Motor pendiente de instalación";
+}
+
+$("level").onchange = analyze;
+$("multipv").onchange = analyze;
+
+$("undo").onclick = () => {
+  game.undo();
+  refresh();
+  analyze();
+};
+
+$("flip").onclick = () => {
+  orientation = orientation === "white" ? "black" : "white";
+  board.set({orientation});
+};
+
+$("reset").onclick = () => {
+  game.reset();
+  refresh();
+  analyze();
+};
+
+$("best").onclick = () => {
+  if (bestMove && bestMove !== "(none)") play(bestMove);
+};
+
+$("pause").onclick = () => {
+  paused = !paused;
+  $("pause").textContent = paused
+    ? "Reanudar análisis" : "Pausar análisis";
+
+  analyze();
+
+  if (paused) $("status").textContent = "Análisis pausado";
+};
+
+$("copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(game.fen());
+    $("copy").textContent = "FEN copiado";
+    setTimeout(() => $("copy").textContent = "Copiar FEN",1500);
+  } catch {
+    alert(game.fen());
+  }
+};
+
+$("load").onclick = () => {
+  try {
+    game.load($("fen").value.trim());
+    refresh();
+    analyze();
+  } catch {
+    alert("La posición FEN no es válida.");
+  }
+};
+
+refresh();
+</script>
+</body>
+</html>
